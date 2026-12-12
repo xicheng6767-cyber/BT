@@ -1,0 +1,115 @@
+package com.xicheng.bt;
+
+import android.app.*;
+import android.content.*;
+import android.os.*;
+import org.libtorrent4j.*;
+import org.libtorrent4j.swig.torrent_flags_t;
+import java.io.File;
+import java.util.*;
+import java.util.concurrent.*;
+
+public class BtDownloadService extends Service {
+    private static final String CHANNEL="bt_downloads";
+    private static final int NOTIFICATION_ID=41;
+    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private final ArrayList<Task> tasks=new ArrayList<>();
+    private SessionManager session;
+    private File downloadDir;
+    private volatile boolean ready=false;
+    private final IBinder binder=new LocalBinder();
+
+    public class LocalBinder extends Binder { BtDownloadService getService(){return BtDownloadService.this;} }
+    static class Task {
+        String magnet,hash,name;
+        TorrentHandle handle;
+        boolean removed,paused;
+        Task(String m,String h){magnet=m;hash=h;name=h;}
+    }
+    @Override public void onCreate(){
+        super.onCreate(); createChannel();
+        startForeground(NOTIFICATION_ID,notification("正在启动 BT 下载引擎"));
+        downloadDir=new File(getExternalFilesDir(null),"BTDownloads");
+        if(!downloadDir.exists())downloadDir.mkdirs();
+        worker.execute(()->{
+            try{
+                session=new SessionManager(); session.start(); ready=true;
+                Set<String> saved=getSharedPreferences("bt",MODE_PRIVATE).getStringSet("magnets",new HashSet<>());
+                if(saved!=null)for(String m:new ArrayList<>(saved))try{addInternal(m);}catch(Throwable ignored){}
+                updateNotification();
+            }catch(Throwable e){updateNotification("引擎启动失败："+e.getMessage());}
+        });
+        handler.post(updateLoop);
+    }
+    private final Runnable updateLoop=new Runnable(){public void run(){updateNotification();handler.postDelayed(this,1000);}};
+    private void createChannel(){
+        if(Build.VERSION.SDK_INT>=26){
+            NotificationChannel c=new NotificationChannel(CHANNEL,"BT 下载",NotificationManager.IMPORTANCE_LOW);
+            c.setDescription("显示 BT 下载运行状态");
+            getSystemService(NotificationManager.class).createNotificationChannel(c);
+        }
+    }
+    private Notification notification(String msg){
+        Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,CHANNEL):new Notification.Builder(this);
+        return b.setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle("BT 下载助手").setContentText(msg).setOngoing(true).build();
+    }
+    private void updateNotification(){
+        if(session==null)return;
+        long rate=session.downloadRate();
+        ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION_ID,notification(tasks.size()+" 个任务 · "+humanRate(rate)));
+    }
+    private String humanRate(long n){return n>=1048576?String.format(Locale.US,"%.1f MB/s",n/1048576d):(n/1024)+" KB/s";}
+    private String hashOf(String magnet){
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)urn:btih:([a-f0-9]{40})").matcher(magnet);
+        if(m.find())return m.group(1).toLowerCase(Locale.US);
+        throw new IllegalArgumentException("目前请使用 40 位十六进制 BTIH 磁力链接");
+    }
+    private void persist(){
+        HashSet<String> set=new HashSet<>();for(Task t:tasks)if(!t.removed)set.add(t.magnet);
+        getSharedPreferences("bt",MODE_PRIVATE).edit().putStringSet("magnets",set).apply();
+    }
+    private void addInternal(String magnet){
+        String hash=hashOf(magnet);
+        for(Task t:tasks)if(!t.removed&&t.hash.equals(hash))return;
+        session.download(magnet,downloadDir,new torrent_flags_t());
+        Task t=new Task(magnet,hash);t.handle=session.find(Sha1Hash.parseHex(hash));tasks.add(t);
+    }
+    public void add(String magnet,Result callback){
+        worker.execute(()->{try{if(!ready)throw new IllegalStateException("引擎还在启动");addInternal(magnet.trim());persist();main(callback,null);}
+            catch(Throwable e){main(callback,e.getMessage());}});
+    }
+    interface Result{void done(String error);}
+    private void main(Result r,String e){if(r!=null)handler.post(()->r.done(e));}
+    public void action(String hash,String action,Result callback){
+        worker.execute(()->{String error=null;try{
+            Task t=findTask(hash);if(t==null)throw new IllegalArgumentException("任务不存在");
+            if(t.handle==null||!t.handle.isValid())t.handle=session.find(Sha1Hash.parseHex(t.hash));
+            if(t.handle==null||!t.handle.isValid())throw new IllegalStateException("任务正在初始化，请稍后重试");
+            if("pause".equals(action)){t.handle.pause();t.paused=true;}
+            else if("resume".equals(action)){t.handle.resume();t.paused=false;}
+            else if("remove".equals(action)){session.remove(t.handle);t.removed=true;persist();}
+        }catch(Throwable e){error=e.getMessage();}main(callback,error);});
+    }
+    private Task findTask(String hash){for(Task t:tasks)if(!t.removed&&t.hash.equals(hash))return t;return null;}
+    public ArrayList<String> snapshots(){
+        ArrayList<String> out=new ArrayList<>();
+        synchronized(tasks){for(Task t:tasks){if(t.removed)continue;try{
+            if(t.handle==null||!t.handle.isValid())t.handle=session==null?null:session.find(Sha1Hash.parseHex(t.hash));
+            if(t.handle==null||!t.handle.isValid()){out.add(t.hash+"|"+t.name+"|0|0|0|正在获取元数据");continue;}
+            TorrentStatus s=t.handle.status(true);String n=s.name();if(n!=null&&!n.isEmpty())t.name=n;
+            String state=s.isSeeding()?"已完成":(t.paused?"已暂停":(s.hasMetadata()?"下载中":"正在获取元数据"));
+            out.add(t.hash+"|"+t.name+"|"+(int)(s.progress()*100)+"|"+s.downloadRate()+"|"+s.totalWanted()+"|"+state);
+        }catch(Throwable ignored){out.add(t.hash+"|"+t.name+"|0|0|0|连接中");}}}
+        return out;
+    }
+    public String getDownloadPath(){return downloadDir.getAbsolutePath();}
+    public boolean isReady(){return ready;}
+    @Override public void onDestroy(){
+        handler.removeCallbacks(updateLoop);
+        worker.execute(()->{if(session!=null)session.stop();});
+        worker.shutdown();super.onDestroy();
+    }
+    @Override public IBinder onBind(Intent intent){return binder;}
+    @Override public int onStartCommand(Intent intent,int flags,int startId){return START_STICKY;}
+}
