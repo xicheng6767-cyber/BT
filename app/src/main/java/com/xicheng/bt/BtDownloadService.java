@@ -54,10 +54,11 @@ public class BtDownloadService extends Service {
         Notification.Builder b=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,CHANNEL):new Notification.Builder(this);
         return b.setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle("BT 下载助手").setContentText(msg).setOngoing(true).build();
     }
-    private void updateNotification(){
-        if(session==null)return;
-        long rate=session.downloadRate();
-        ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION_ID,notification(tasks.size()+" 个任务 · "+humanRate(rate)));
+    private void updateNotification(){ updateNotification(null); }
+    private void updateNotification(String message){
+        String text=message;
+        if(text==null){long rate=session==null?0:session.downloadRate();text=tasks.size()+" 个任务 · "+humanRate(rate);}
+        ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION_ID,notification(text));
     }
     private String humanRate(long n){return n>=1048576?String.format(Locale.US,"%.1f MB/s",n/1048576d):(n/1024)+" KB/s";}
     private String hashOf(String magnet){
