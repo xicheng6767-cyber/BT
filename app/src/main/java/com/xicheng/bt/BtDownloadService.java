@@ -63,7 +63,20 @@ public class BtDownloadService extends Service {
     private String hashOf(String magnet){
         java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)urn:btih:([a-f0-9]{40})").matcher(magnet);
         if(m.find())return m.group(1).toLowerCase(Locale.US);
-        throw new IllegalArgumentException("目前请使用 40 位十六进制 BTIH 磁力链接");
+        m=java.util.regex.Pattern.compile("(?i)urn:btih:([a-z2-7]{32})").matcher(magnet);
+        if(m.find()){
+            String alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", value=m.group(1).toUpperCase(Locale.US);
+            byte[] out=new byte[20]; int buffer=0,bits=0,index=0;
+            for(int i=0;i<value.length();i++){
+                int v=alphabet.indexOf(value.charAt(i)); if(v<0)throw new IllegalArgumentException("磁力链接哈希格式无效");
+                buffer=(buffer<<5)|v; bits+=5;
+                if(bits>=8){bits-=8;if(index<out.length)out[index++]=(byte)((buffer>>bits)&255);}
+            }
+            if(index!=20)throw new IllegalArgumentException("磁力链接哈希格式无效");
+            StringBuilder hex=new StringBuilder();for(byte b:out)hex.append(String.format(Locale.US,"%02x",b&255));
+            return hex.toString();
+        }
+        throw new IllegalArgumentException("磁力链接缺少有效的 BTIH 哈希");
     }
     private void persist(){
         HashSet<String> set=new HashSet<>();for(Task t:tasks)if(!t.removed)set.add(t.magnet);
