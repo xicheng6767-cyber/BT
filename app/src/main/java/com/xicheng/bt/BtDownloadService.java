@@ -5,6 +5,7 @@ import android.content.*;
 import android.net.Uri;
 import android.os.*;
 import org.libtorrent4j.*;
+import org.libtorrent4j.alerts.*;
 import org.libtorrent4j.swig.torrent_flags_t;
 import java.io.File;
 import java.util.*;
@@ -25,6 +26,7 @@ public class BtDownloadService extends Service {
     private SessionManager session;
     private File downloadDir;
     private volatile boolean ready=false;
+    private volatile String diagnostic="等待 BT 网络状态…";
     private final IBinder binder=new LocalBinder();
 
     public class LocalBinder extends Binder { BtDownloadService getService(){return BtDownloadService.this;} }
@@ -41,7 +43,24 @@ public class BtDownloadService extends Service {
         if(!downloadDir.exists())downloadDir.mkdirs();
         worker.execute(()->{
             try{
-                session=new SessionManager(); session.start(); session.startDht(); ready=true;
+                session=new SessionManager(); session.start(); session.startDht();
+                session.addListener(new AlertListener() {
+                    @Override public int[] types() {
+                        return new int[] {
+                            AlertType.ADD_TORRENT.swig(), AlertType.TRACKER_ERROR.swig(),
+                            AlertType.TRACKER_WARNING.swig(), AlertType.DHT_ERROR.swig(),
+                            AlertType.DHT_BOOTSTRAP.swig(), AlertType.LISTEN_FAILED.swig(),
+                            AlertType.UDP_ERROR.swig(), AlertType.PEER_ERROR.swig(),
+                            AlertType.PEER_CONNECT.swig(), AlertType.METADATA_FAILED.swig(),
+                            AlertType.METADATA_RECEIVED.swig()
+                        };
+                    }
+                    @Override public void alert(Alert<?> alert) {
+                        String msg=alert.message();
+                        if(msg!=null && !msg.trim().isEmpty()) diagnostic=alert.what()+": "+msg;
+                    }
+                });
+                ready=true;
                 Set<String> saved=getSharedPreferences("bt",MODE_PRIVATE).getStringSet("magnets",new HashSet<>());
                 if(saved!=null)for(String m:new ArrayList<>(saved))try{addInternal(m);}catch(Throwable ignored){}
                 updateNotification();
@@ -123,20 +142,21 @@ public class BtDownloadService extends Service {
         ArrayList<String> out=new ArrayList<>();
         synchronized(tasks){for(Task t:tasks){if(t.removed)continue;try{
             if(t.handle==null||!t.handle.isValid())t.handle=session==null?null:session.find(Sha1Hash.parseHex(t.hash));
-            if(t.handle==null||!t.handle.isValid()){out.add(t.hash+"|"+t.name+"|0|0|0|正在寻找节点（DHT/Tracker）");continue;}
+            if(t.handle==null||!t.handle.isValid()){out.add(t.hash+"|"+t.name+"|0|0|0|正在寻找节点（DHT/Tracker） · "+diagnostic);continue;}
             TorrentStatus s=t.handle.status(true);String n=s.name();if(n!=null&&!n.isEmpty())t.name=n;
             String state;
             if(s.errorCode().isError())state="下载错误："+s.errorCode().getMessage();
             else if(s.isSeeding())state="已完成";
             else if(t.paused)state="已暂停";
             else if(s.hasMetadata())state="下载中 · 已连接"+s.numPeers()+"个节点";
-            else state=s.numPeers()>0?"已连接"+s.numPeers()+"个节点，正在获取元数据":"正在寻找节点（DHT/Tracker）";
+            else state=s.numPeers()>0?"已连接"+s.numPeers()+"个节点，正在获取元数据":"正在寻找节点（DHT/Tracker） · "+diagnostic;
             out.add(t.hash+"|"+t.name+"|"+(int)(s.progress()*100)+"|"+s.downloadRate()+"|"+s.totalWanted()+"|"+state);
         }catch(Throwable ignored){out.add(t.hash+"|"+t.name+"|0|0|0|连接中");}}}
         return out;
     }
     public String getDownloadPath(){return downloadDir.getAbsolutePath();}
     public boolean isReady(){return ready;}
+    public String getNetworkStatus(){return (session!=null && session.isDhtRunning()?"DHT 已运行":"DHT 未运行")+" · "+diagnostic;}
     @Override public void onDestroy(){
         handler.removeCallbacks(updateLoop);
         worker.execute(()->{if(session!=null)session.stop();});
