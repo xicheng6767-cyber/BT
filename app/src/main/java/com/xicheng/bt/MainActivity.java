@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
         TextView heading=label("下载任务",19,Color.rgb(25,45,75)); heading.setTypeface(null,Typeface.BOLD); LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2); hp.topMargin=dp(20); root.addView(heading,hp);
         ScrollView sc=new ScrollView(this); taskList=new LinearLayout(this); taskList.setOrientation(1); sc.addView(taskList); root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
         pathView=label("下载目录：应用专属目录",11,Color.GRAY); root.addView(pathView);
+        setContentView(root);
         add.setOnClickListener(v -> {
             String m=input.getText().toString().trim();
             if(!m.startsWith("magnet:?")) { toast("请粘贴有效的 magnet 磁力链接"); return; }
