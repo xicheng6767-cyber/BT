@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
     private final Runnable refreshLoop= new Runnable(){ public void run(){ refresh(); handler.postDelayed(this,1200); }};
     private void refresh() {
         if(!bound || service==null) { engineStatus.setText("下载服务启动中…"); return; }
-        engineStatus.setText(service.isReady()?"BT 引擎已启动":"正在启动 BT 引擎…");
+        engineStatus.setText(service.isReady()?"BT 引擎已启动 · "+service.getNetworkStatus():"正在启动 BT 引擎…");
         pathView.setText("下载目录："+service.getDownloadPath());
         ArrayList<String> rows=service.snapshots();
         taskList.removeAllViews();
