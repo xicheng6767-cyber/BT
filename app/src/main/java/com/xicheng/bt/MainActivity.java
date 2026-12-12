@@ -1,175 +1,88 @@
 package com.xicheng.bt;
 
+import android.Manifest;
 import android.app.Activity;
-import android.os.Bundle;
+import android.content.*;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.view.Gravity;
-import android.view.View;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
-import android.widget.Toast;
-
-import org.libtorrent4j.SessionManager;
-import org.libtorrent4j.swig.torrent_flags_t;
-
-import java.io.File;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.util.*;
 
 public class MainActivity extends Activity {
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private SessionManager session;
-    private EditText magnetInput;
-    private TextView status;
-    private TextView tasks;
-    private int taskCount = 0;
-    private boolean engineReady = false;
-
-    private int dp(float value) {
-        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
-    }
-
-    private TextView text(String value, int size, int color) {
-        TextView v = new TextView(this);
-        v.setText(value);
-        v.setTextSize(size);
-        v.setTextColor(color);
-        return v;
-    }
-
-    @Override
+    private BtDownloadService service;
+    private boolean bound=false;
+    private EditText input;
+    private LinearLayout taskList;
+    private TextView engineStatus, pathView, totalView;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ServiceConnection connection = new ServiceConnection() {
+        public void onServiceConnected(ComponentName n, android.os.IBinder b) {
+            service=((BtDownloadService.LocalBinder)b).getService(); bound=true; refresh();
+        }
+        public void onServiceDisconnected(ComponentName n) { bound=false; service=null; }
+    };
+    private int dp(float n) { return (int)(n*getResources().getDisplayMetrics().density+0.5f); }
+    private TextView label(String s,int size,int color) { TextView t=new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color); return t; }
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(Color.rgb(13, 25, 45));
-        getWindow().setNavigationBarColor(Color.rgb(13, 25, 45));
-
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(20), dp(28), dp(20), dp(20));
-        page.setBackgroundColor(Color.rgb(245, 247, 251));
-
-        TextView title = text("BT 下载助手", 27, Color.rgb(20, 35, 60));
-        title.setTypeface(null, Typeface.BOLD);
-        page.addView(title);
-
-        TextView subtitle = text("Android 磁力链接下载", 14, Color.rgb(100, 115, 135));
-        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-1, -2);
-        subParams.topMargin = dp(6);
-        page.addView(subtitle, subParams);
-
-        TextView section = text("添加下载任务", 18, Color.rgb(25, 45, 75));
-        section.setTypeface(null, Typeface.BOLD);
-        LinearLayout.LayoutParams sectionParams = new LinearLayout.LayoutParams(-1, -2);
-        sectionParams.topMargin = dp(28);
-        page.addView(section, sectionParams);
-
-        magnetInput = new EditText(this);
-        magnetInput.setHint("粘贴 magnet:?xt=urn:btih:...");
-        magnetInput.setTextSize(14);
-        magnetInput.setMinLines(3);
-        magnetInput.setGravity(Gravity.TOP | Gravity.START);
-        magnetInput.setPadding(dp(14), dp(12), dp(14), dp(12));
-        magnetInput.setBackgroundColor(Color.WHITE);
-        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, -2);
-        inputParams.topMargin = dp(12);
-        page.addView(magnetInput, inputParams);
-
-        Button add = new Button(this);
-        add.setText("添加并开始下载");
-        add.setTextColor(Color.WHITE);
-        add.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(35, 105, 220)));
-        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(-1, dp(52));
-        buttonParams.topMargin = dp(12);
-        page.addView(add, buttonParams);
-
-        TextView taskTitle = text("下载任务", 18, Color.rgb(25, 45, 75));
-        taskTitle.setTypeface(null, Typeface.BOLD);
-        LinearLayout.LayoutParams taskTitleParams = new LinearLayout.LayoutParams(-1, -2);
-        taskTitleParams.topMargin = dp(26);
-        page.addView(taskTitle, taskTitleParams);
-
-        tasks = text("暂无任务", 14, Color.rgb(90, 105, 125));
-        LinearLayout.LayoutParams tasksParams = new LinearLayout.LayoutParams(-1, -2);
-        tasksParams.topMargin = dp(12);
-        page.addView(tasks, tasksParams);
-
-        status = text("正在启动 BT 引擎…", 13, Color.rgb(80, 100, 125));
-        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
-        statusParams.topMargin = dp(22);
-        page.addView(status, statusParams);
-
-        TextView note = text("提示：请仅下载你有权获取和分享的内容。首次连接可能需要等待 DHT 和节点发现。", 12, Color.rgb(125, 135, 150));
-        LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(-1, -2);
-        noteParams.topMargin = dp(18);
-        page.addView(note, noteParams);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(page);
-        setContentView(scroll);
-
-        add.setOnClickListener(v -> addMagnet());
-        startEngine();
-    }
-
-    private void startEngine() {
-        worker.execute(() -> {
-            try {
-                session = new SessionManager();
-                session.start();
-                runOnUiThread(() -> {
-                    engineReady = true;
-                    status.setText("BT 引擎已启动，可以添加磁力链接。");
-                });
-            } catch (Throwable e) {
-                runOnUiThread(() -> status.setText("引擎启动失败：" + e.getMessage()));
-            }
+        getWindow().setStatusBarColor(Color.rgb(12,25,45));
+        LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(dp(18),dp(24),dp(18),dp(18)); root.setBackgroundColor(Color.rgb(245,247,251));
+        TextView title=label("BT 下载助手",26,Color.rgb(20,35,60)); title.setTypeface(null,Typeface.BOLD); root.addView(title);
+        root.addView(label("磁力链接下载 · 任务管理 · 后台运行",13,Color.GRAY));
+        input=new EditText(this); input.setHint("粘贴 magnet:?xt=urn:btih:..."); input.setMinLines(2); input.setGravity(Gravity.TOP); input.setTextSize(14); input.setPadding(dp(12),dp(10),dp(12),dp(10));
+        LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(-1,-2); ip.topMargin=dp(20); root.addView(input,ip);
+        Button add=new Button(this); add.setText("添加并开始下载"); root.addView(add,new LinearLayout.LayoutParams(-1,dp(50)));
+        engineStatus=label("正在连接下载引擎…",13,Color.DKGRAY); LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(-1,-2); ep.topMargin=dp(12); root.addView(engineStatus,ep);
+        totalView=label("",13,Color.DKGRAY); root.addView(totalView);
+        TextView heading=label("下载任务",19,Color.rgb(25,45,75)); heading.setTypeface(null,Typeface.BOLD); LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2); hp.topMargin=dp(20); root.addView(heading,hp);
+        ScrollView sc=new ScrollView(this); taskList=new LinearLayout(this); taskList.setOrientation(1); sc.addView(taskList); root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
+        pathView=label("下载目录：应用专属目录",11,Color.GRAY); root.addView(pathView);
+        add.setOnClickListener(v -> {
+            String m=input.getText().toString().trim();
+            if(!m.startsWith("magnet:?")) { toast("请粘贴有效的 magnet 磁力链接"); return; }
+            if(!bound) { toast("下载服务正在启动"); return; }
+            add.setEnabled(false);
+            service.add(m,err->{ add.setEnabled(true); if(err!=null) toast("添加失败："+err); else { input.setText(""); toast("已加入下载任务"); refresh(); }});
         });
+        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},7);
+        Intent i=new Intent(this,BtDownloadService.class);
+        if(Build.VERSION.SDK_INT>=26) startForegroundService(i); else startService(i);
+        bindService(i,connection,Context.BIND_AUTO_CREATE);
+        handler.post(refreshLoop);
     }
-
-    private void addMagnet() {
-        String magnet = magnetInput.getText().toString().trim();
-        if (!magnet.startsWith("magnet:?")) {
-            Toast.makeText(this, "请粘贴有效的 magnet 磁力链接", Toast.LENGTH_LONG).show();
-            return;
+    private final Runnable refreshLoop= new Runnable(){ public void run(){ refresh(); handler.postDelayed(this,1200); }};
+    private void refresh() {
+        if(!bound || service==null) { engineStatus.setText("下载服务启动中…"); return; }
+        engineStatus.setText(service.isReady()?"BT 引擎已启动":"正在启动 BT 引擎…");
+        pathView.setText("下载目录："+service.getDownloadPath());
+        ArrayList<String> rows=service.snapshots();
+        taskList.removeAllViews();
+        long totalRate=0;
+        for(String row:rows) {
+            String[] p=row.split("\\|",6); if(p.length<6) continue;
+            String hash=p[0], name=p[1]; int percent=parse(p[2]); long rate=parseLong(p[3]); totalRate+=rate; String state=p[5];
+            LinearLayout card=new LinearLayout(this); card.setOrientation(1); card.setPadding(dp(12),dp(10),dp(12),dp(10)); card.setBackgroundColor(Color.WHITE);
+            LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2); cp.topMargin=dp(8); taskList.addView(card,cp);
+            TextView nm=label(name,15,Color.rgb(25,40,65)); nm.setTypeface(null,Typeface.BOLD); card.addView(nm);
+            card.addView(label(state+" · "+percent+"% · "+humanRate(rate),12,Color.DKGRAY));
+            ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal); bar.setMax(100); bar.setProgress(percent); card.addView(bar,new LinearLayout.LayoutParams(-1,dp(7)));
+            LinearLayout buttons=new LinearLayout(this); buttons.setOrientation(0);
+            Button toggle=new Button(this); toggle.setText("已暂停".equals(state)?"继续":"暂停"); buttons.addView(toggle,new LinearLayout.LayoutParams(0,dp(44),1));
+            Button remove=new Button(this); remove.setText("删除任务"); buttons.addView(remove,new LinearLayout.LayoutParams(0,dp(44),1));
+            card.addView(buttons);
+            toggle.setOnClickListener(v -> service.action(hash,"已暂停".equals(state)?"resume":"pause",e->{if(e!=null)toast(e);refresh();}));
+            remove.setOnClickListener(v -> new android.app.AlertDialog.Builder(this).setMessage("删除这个下载任务？已下载文件会保留。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->service.action(hash,"remove",e->{if(e!=null)toast(e);refresh();})).show());
         }
-        if (!engineReady) {
-            Toast.makeText(this, "BT 引擎仍在启动，请稍候", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        final int number = ++taskCount;
-        magnetInput.setText("");
-        tasks.setText("任务 " + number + "：正在提交到 BT 引擎…");
-        worker.execute(() -> {
-            try {
-                File directory = new File(getExternalFilesDir(null), "BTDownloads");
-                if (!directory.exists() && !directory.mkdirs()) {
-                    throw new IllegalStateException("无法创建下载目录");
-                }
-                session.download(magnet, directory, new torrent_flags_t());
-                runOnUiThread(() -> {
-                    tasks.append("\n\n任务 " + number + "：已加入下载队列");
-                    status.setText("保存位置：" + directory.getAbsolutePath()
-                            + "\n下载速度：" + (session.downloadRate() / 1024) + " KB/s");
-                });
-            } catch (Throwable e) {
-                runOnUiThread(() -> {
-                    tasks.append("\n\n任务 " + number + "：添加失败");
-                    status.setText("添加失败：" + e.getMessage());
-                });
-            }
-        });
+        totalView.setText("任务："+rows.size()+" · 总下载速度："+humanRate(totalRate));
+        if(rows.isEmpty()) { TextView empty=label("暂无任务，粘贴磁力链接开始下载。",13,Color.GRAY); empty.setPadding(0,dp(18),0,dp(18)); taskList.addView(empty); }
     }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        worker.execute(() -> {
-            if (session != null) session.stop();
-        });
-        worker.shutdown();
-    }
+    private int parse(String s){try{return Integer.parseInt(s);}catch(Exception e){return 0;}}
+    private long parseLong(String s){try{return Long.parseLong(s);}catch(Exception e){return 0;}}
+    private String humanRate(long n){return n>=1048576?String.format(Locale.US,"%.2f MB/s",n/1048576d):(n/1024)+" KB/s";}
+    private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+    protected void onDestroy(){handler.removeCallbacks(refreshLoop); if(bound)unbindService(connection); super.onDestroy();}
 }
