@@ -2,6 +2,7 @@ package com.xicheng.bt;
 
 import android.app.*;
 import android.content.*;
+import android.net.Uri;
 import android.os.*;
 import org.libtorrent4j.*;
 import org.libtorrent4j.swig.torrent_flags_t;
@@ -12,6 +13,12 @@ import java.util.concurrent.*;
 public class BtDownloadService extends Service {
     private static final String CHANNEL="bt_downloads";
     private static final int NOTIFICATION_ID=41;
+    private static final String[] FALLBACK_TRACKERS={
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "https://tracker.tamersunion.org:443/announce"
+    };
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ArrayList<Task> tasks=new ArrayList<>();
@@ -34,7 +41,7 @@ public class BtDownloadService extends Service {
         if(!downloadDir.exists())downloadDir.mkdirs();
         worker.execute(()->{
             try{
-                session=new SessionManager(); session.start(); ready=true;
+                session=new SessionManager(); session.start(); session.startDht(); ready=true;
                 Set<String> saved=getSharedPreferences("bt",MODE_PRIVATE).getStringSet("magnets",new HashSet<>());
                 if(saved!=null)for(String m:new ArrayList<>(saved))try{addInternal(m);}catch(Throwable ignored){}
                 updateNotification();
@@ -79,6 +86,11 @@ public class BtDownloadService extends Service {
         }
         throw new IllegalArgumentException("磁力链接缺少有效的 BTIH 哈希");
     }
+    private String withFallbackTrackers(String magnet){
+        StringBuilder result=new StringBuilder(magnet);
+        for(String tracker:FALLBACK_TRACKERS)result.append("&tr=").append(Uri.encode(tracker));
+        return result.toString();
+    }
     private void persist(){
         HashSet<String> set=new HashSet<>();for(Task t:tasks)if(!t.removed)set.add(t.magnet);
         getSharedPreferences("bt",MODE_PRIVATE).edit().putStringSet("magnets",set).apply();
@@ -86,7 +98,8 @@ public class BtDownloadService extends Service {
     private void addInternal(String magnet){
         String hash=hashOf(magnet);
         for(Task t:tasks)if(!t.removed&&t.hash.equals(hash))return;
-        session.download(magnet,downloadDir,new torrent_flags_t());
+        String enhanced=withFallbackTrackers(magnet);
+        session.download(enhanced,downloadDir,new torrent_flags_t());
         Task t=new Task(magnet,hash);t.handle=session.find(Sha1Hash.parseHex(hash));tasks.add(t);
     }
     public void add(String magnet,Result callback){
@@ -110,9 +123,14 @@ public class BtDownloadService extends Service {
         ArrayList<String> out=new ArrayList<>();
         synchronized(tasks){for(Task t:tasks){if(t.removed)continue;try{
             if(t.handle==null||!t.handle.isValid())t.handle=session==null?null:session.find(Sha1Hash.parseHex(t.hash));
-            if(t.handle==null||!t.handle.isValid()){out.add(t.hash+"|"+t.name+"|0|0|0|正在获取元数据");continue;}
+            if(t.handle==null||!t.handle.isValid()){out.add(t.hash+"|"+t.name+"|0|0|0|正在寻找节点（DHT/Tracker）");continue;}
             TorrentStatus s=t.handle.status(true);String n=s.name();if(n!=null&&!n.isEmpty())t.name=n;
-            String state=s.isSeeding()?"已完成":(t.paused?"已暂停":(s.hasMetadata()?"下载中":"正在获取元数据"));
+            String state;
+            if(s.errorCode().isError())state="下载错误："+s.errorCode().getMessage();
+            else if(s.isSeeding())state="已完成";
+            else if(t.paused)state="已暂停";
+            else if(s.hasMetadata())state="下载中 · 已连接"+s.numPeers()+"个节点";
+            else state=s.numPeers()>0?"已连接"+s.numPeers()+"个节点，正在获取元数据":"正在寻找节点（DHT/Tracker）";
             out.add(t.hash+"|"+t.name+"|"+(int)(s.progress()*100)+"|"+s.downloadRate()+"|"+s.totalWanted()+"|"+state);
         }catch(Throwable ignored){out.add(t.hash+"|"+t.name+"|0|0|0|连接中");}}}
         return out;
